@@ -66,6 +66,12 @@ var (
 	registry    atomic.Pointer[providerRegistry]
 )
 
+const errMsgContextNotRegistered = " isn't registered"
+
+func errContextNotRegistered(contextName string) error {
+	return errors.New("context=" + contextName + errMsgContextNotRegistered)
+}
+
 func currentRegistry() *providerRegistry {
 	if r := registry.Load(); r != nil {
 		return r
@@ -164,7 +170,7 @@ func dataMapToLowerCase(incomingData map[string]interface{}) map[string]interfac
 func SetContextObject(ctx context.Context, contextName string, contextObject interface{}) (context.Context, error) {
 	provider := lookupProvider(contextName)
 	if provider == nil {
-		return nil, errors.New("context=" + contextName + " isn't registered")
+		return nil, errContextNotRegistered(contextName)
 	}
 	return provider.Set(ctx, contextObject)
 }
@@ -172,7 +178,7 @@ func SetContextObject(ctx context.Context, contextName string, contextObject int
 func GetContextObject(ctx context.Context, contextName string) (interface{}, error) {
 	provider := lookupProvider(contextName)
 	if provider == nil {
-		return nil, errors.New("context=" + contextName + "isn't registered")
+		return nil, errContextNotRegistered(contextName)
 	}
 	return provider.Get(ctx), nil
 }
@@ -180,7 +186,7 @@ func GetContextObject(ctx context.Context, contextName string) (interface{}, err
 func GetProvider(contextName string) (ContextProvider, error) {
 	provider := lookupProvider(contextName)
 	if provider == nil {
-		return nil, errors.New("context=" + contextName + " isn't registered")
+		return nil, errContextNotRegistered(contextName)
 	}
 	return provider, nil
 }
@@ -284,7 +290,7 @@ func ActivateContextSnapshot(contextSnapshot map[string]interface{}) (context.Co
 	for contextName, contextObject := range contextSnapshot {
 		provider := lookupProvider(contextName)
 		if provider == nil {
-			return nil, errors.New("context=" + contextName + " isn't registered")
+			return nil, errContextNotRegistered(contextName)
 		}
 		ctx, err = provider.Set(ctx, contextObject)
 		if err != nil {
