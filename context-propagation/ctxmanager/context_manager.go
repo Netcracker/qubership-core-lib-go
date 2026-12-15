@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 )
@@ -47,55 +48,80 @@ var logger logging.Logger
 
 func init() {
 	logger = logging.GetLogger("context-manager")
+	registry.Store(&providerRegistry{
+		byName: map[string]ContextProvider{},
+	})
+}
+
+// providerRegistry is an immutable snapshot published via atomic.Pointer.
+// Readers load it without locking; writers replace the whole snapshot under providersMu.
+type providerRegistry struct {
+	byName map[string]ContextProvider
+	sorted []ContextProvider
 }
 
 var (
-	// providersMu guards contextProviders and sortedContextProviders.
-	// Never call logger while holding it: the logger formatter calls GetProvider, which would deadlock.
-	providersMu            sync.RWMutex
-	contextProviders       = map[string]ContextProvider{}
-	sortedContextProviders []ContextProvider
+	// providersMu serializes writers only. Never call logger while holding it.
+	providersMu sync.Mutex
+	registry    atomic.Pointer[providerRegistry]
 )
 
-// getSortedProviders returns a snapshot of providers sorted by init level.
-// The returned slice is never modified after being published, so it is safe to iterate without a lock.
-func getSortedProviders() []ContextProvider {
-	providersMu.RLock()
-	defer providersMu.RUnlock()
-	return sortedContextProviders
+func currentRegistry() *providerRegistry {
+	if r := registry.Load(); r != nil {
+		return r
+	}
+	return &providerRegistry{byName: map[string]ContextProvider{}}
 }
 
-// rebuildSortedProviders must be called with providersMu write lock held.
-func rebuildSortedProviders() {
-	allProviders := make([]ContextProvider, 0, len(contextProviders))
-	for _, provider := range contextProviders {
-		allProviders = append(allProviders, provider)
-	}
-	sortedContextProviders = sortByInitLevel(allProviders)
+func getSortedProviders() []ContextProvider {
+	return currentRegistry().sorted
 }
 
 func lookupProvider(contextName string) ContextProvider {
-	providersMu.RLock()
-	defer providersMu.RUnlock()
-	return contextProviders[contextName]
+	return currentRegistry().byName[contextName]
+}
+
+func publishRegistry(byName map[string]ContextProvider) {
+	sorted := sortByInitLevel(collectProviders(byName))
+	registry.Store(&providerRegistry{byName: byName, sorted: sorted})
+}
+
+func collectProviders(byName map[string]ContextProvider) []ContextProvider {
+	allProviders := make([]ContextProvider, 0, len(byName))
+	for _, provider := range byName {
+		allProviders = append(allProviders, provider)
+	}
+	return allProviders
+}
+
+func cloneProviderMap(src map[string]ContextProvider) map[string]ContextProvider {
+	dst := make(map[string]ContextProvider, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 // Allows to override existing context provider
 // This function is thread safe.
 func Register(providers []ContextProvider) {
 	var logMessages []string
-	providersMu.Lock()
-	for _, provider := range providers {
-		contextName := provider.ContextName()
-		if contextProviders[contextName] != nil && contextProviders[contextName].InitLevel() > provider.InitLevel() {
-			logMessages = append(logMessages, fmt.Sprintf("context=%s  were skipped with level:%d", contextName, provider.InitLevel()))
-			break
+	func() {
+		providersMu.Lock()
+		defer providersMu.Unlock()
+
+		byName := cloneProviderMap(currentRegistry().byName)
+		for _, provider := range providers {
+			contextName := provider.ContextName()
+			if byName[contextName] != nil && byName[contextName].InitLevel() > provider.InitLevel() {
+				logMessages = append(logMessages, fmt.Sprintf("context=%s  were skipped with level:%d", contextName, provider.InitLevel()))
+				break
+			}
+			byName[contextName] = provider
+			logMessages = append(logMessages, fmt.Sprintf("context=%s registered", contextName))
 		}
-		contextProviders[contextName] = provider
-		logMessages = append(logMessages, fmt.Sprintf("context=%s registered", contextName))
-	}
-	rebuildSortedProviders()
-	providersMu.Unlock()
+		publishRegistry(byName)
+	}()
 
 	for _, msg := range logMessages {
 		logger.Debug("%s", msg)
@@ -104,12 +130,17 @@ func Register(providers []ContextProvider) {
 }
 
 func RegisterSingle(provider ContextProvider) {
-	providersMu.Lock()
-	contextProviders[provider.ContextName()] = provider
-	rebuildSortedProviders()
-	providersMu.Unlock()
+	contextName := provider.ContextName()
+	func() {
+		providersMu.Lock()
+		defer providersMu.Unlock()
 
-	logger.Debug("context=%s registered", provider.ContextName())
+		byName := cloneProviderMap(currentRegistry().byName)
+		byName[contextName] = provider
+		publishRegistry(byName)
+	}()
+
+	logger.Debug("context=%s registered", contextName)
 	logger.Info("context successfully registered")
 }
 
