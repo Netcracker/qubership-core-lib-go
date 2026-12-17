@@ -138,8 +138,9 @@ import (
 ctxmanager.Register(providers []ContextProviders)
 ```
 
-> **Warning**
-> This function in not thread safe. It is prohibited to register and read contexts in the same time.
+> **Note**
+> `Register` and `RegisterSingle` are thread-safe. Concurrent registration and lookups are allowed.
+> Avoid calling the logger from inside custom `ContextProvider` code while the manager is registering providers, because log formatters may call `GetProvider`.
 
 to register single `provider`:
 ```go
