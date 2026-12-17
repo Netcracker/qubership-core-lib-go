@@ -87,6 +87,10 @@ func lookupProvider(contextName string) ContextProvider {
 	return currentRegistry().byName[contextName]
 }
 
+func providersByName() map[string]ContextProvider {
+	return currentRegistry().byName
+}
+
 func publishRegistry(byName map[string]ContextProvider) {
 	sorted := sortByInitLevel(collectProviders(byName))
 	registry.Store(&providerRegistry{byName: byName, sorted: sorted})
@@ -254,8 +258,9 @@ func GetResponsePropagatableContextData(ctx context.Context) (map[string]string,
 func CreateContextSnapshot(ctx context.Context, contextNames []string) map[string]interface{} {
 	logger.Debug("start create context snapshot")
 	resultMap := make(map[string]interface{})
+	byName := providersByName()
 	for _, contextName := range contextNames {
-		if contextProvider := lookupProvider(contextName); contextProvider != nil {
+		if contextProvider := byName[contextName]; contextProvider != nil {
 			contextObject := contextProvider.Get(ctx)
 			if contextObject != nil {
 				resultMap[contextName] = contextObject
@@ -287,8 +292,9 @@ func ActivateContextSnapshot(contextSnapshot map[string]interface{}) (context.Co
 	logger.Debug("start activate context snapshot")
 	ctx := context.Background()
 	var err error
+	byName := providersByName()
 	for contextName, contextObject := range contextSnapshot {
-		provider := lookupProvider(contextName)
+		provider := byName[contextName]
 		if provider == nil {
 			return nil, errContextNotRegistered(contextName)
 		}
