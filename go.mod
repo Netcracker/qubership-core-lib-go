@@ -1,10 +1,10 @@
 module github.com/netcracker/qubership-core-lib-go/v3
 
-go 1.26.5
+go 1.27.0
 
 require (
 	github.com/KimMachineGun/automemlimit v0.7.5
-	github.com/MicahParks/jwkset v0.12.0
+	github.com/MicahParks/jwkset v0.13.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/failsafe-go/failsafe-go v0.9.8
 	github.com/fsnotify/fsnotify v1.10.1
