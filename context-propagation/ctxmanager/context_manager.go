@@ -3,8 +3,11 @@ package ctxmanager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 )
@@ -45,47 +48,116 @@ var logger logging.Logger
 
 func init() {
 	logger = logging.GetLogger("context-manager")
+	registry.Store(&providerRegistry{
+		byName: map[string]ContextProvider{},
+	})
 }
 
-var contextProviders = map[string]ContextProvider{}
-var sortedContextProviders []ContextProvider
+// providerRegistry is an immutable snapshot published via atomic.Pointer.
+// Readers load it without locking; writers replace the whole snapshot under providersMu.
+type providerRegistry struct {
+	byName map[string]ContextProvider
+	sorted []ContextProvider
+}
+
+var (
+	// providersMu serializes writers only. Never call logger while holding it.
+	providersMu sync.Mutex
+	registry    atomic.Pointer[providerRegistry]
+)
+
+const errMsgContextNotRegistered = " isn't registered"
+
+func errContextNotRegistered(contextName string) error {
+	return errors.New("context=" + contextName + errMsgContextNotRegistered)
+}
+
+func currentRegistry() *providerRegistry {
+	if r := registry.Load(); r != nil {
+		return r
+	}
+	return &providerRegistry{byName: map[string]ContextProvider{}}
+}
+
+func getSortedProviders() []ContextProvider {
+	return currentRegistry().sorted
+}
+
+func lookupProvider(contextName string) ContextProvider {
+	return currentRegistry().byName[contextName]
+}
+
+func providersByName() map[string]ContextProvider {
+	return currentRegistry().byName
+}
+
+func publishRegistry(byName map[string]ContextProvider) {
+	sorted := sortByInitLevel(collectProviders(byName))
+	registry.Store(&providerRegistry{byName: byName, sorted: sorted})
+}
+
+func collectProviders(byName map[string]ContextProvider) []ContextProvider {
+	allProviders := make([]ContextProvider, 0, len(byName))
+	for _, provider := range byName {
+		allProviders = append(allProviders, provider)
+	}
+	return allProviders
+}
+
+func cloneProviderMap(src map[string]ContextProvider) map[string]ContextProvider {
+	dst := make(map[string]ContextProvider, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
 
 // Allows to override existing context provider
-// This function in not thread safe. It is prohibited to register and read contexts in the same time.
+// This function is thread safe.
 func Register(providers []ContextProvider) {
-	for _, provider := range providers {
-		contextName := provider.ContextName()
-		if contextProviders[contextName] != nil && contextProviders[contextName].InitLevel() > provider.InitLevel() {
-			logger.Debug("context=%s  were skipped with level:%d", provider.ContextName(), provider.InitLevel())
-			break
+	var logMessages []string
+	func() {
+		providersMu.Lock()
+		defer providersMu.Unlock()
+
+		byName := cloneProviderMap(currentRegistry().byName)
+		for _, provider := range providers {
+			contextName := provider.ContextName()
+			if byName[contextName] != nil && byName[contextName].InitLevel() > provider.InitLevel() {
+				logMessages = append(logMessages, fmt.Sprintf("context=%s  were skipped with level:%d", contextName, provider.InitLevel()))
+				break
+			}
+			byName[contextName] = provider
+			logMessages = append(logMessages, fmt.Sprintf("context=%s registered", contextName))
 		}
-		contextProviders[provider.ContextName()] = provider
-		logger.Debug("context=%s registered", provider.ContextName())
+		publishRegistry(byName)
+	}()
+
+	for _, msg := range logMessages {
+		logger.Debug("%s", msg)
 	}
-	var allProviders []ContextProvider
-	for _, provider := range contextProviders {
-		allProviders = append(allProviders, provider)
-		logger.Debug("context=%s added with init level: %d", provider.ContextName(), provider.InitLevel())
-	}
-	sortedContextProviders = sortByInitLevel(allProviders)
 	logger.Info("contexts successfully registered")
 }
 
 func RegisterSingle(provider ContextProvider) {
-	contextProviders[provider.ContextName()] = provider
-	logger.Debug("context=%s registered", provider.ContextName())
-	var allProviders []ContextProvider
-	for _, prov := range contextProviders {
-		allProviders = append(allProviders, prov)
-	}
-	sortedContextProviders = sortByInitLevel(allProviders)
+	contextName := provider.ContextName()
+	func() {
+		providersMu.Lock()
+		defer providersMu.Unlock()
+
+		byName := cloneProviderMap(currentRegistry().byName)
+		byName[contextName] = provider
+		publishRegistry(byName)
+	}()
+
+	logger.Debug("context=%s registered", contextName)
 	logger.Info("context successfully registered")
 }
 
 func InitContext(ctx context.Context, incomingData map[string]interface{}) context.Context {
 	//TODO uncomment this before a major release
 	//incomingData = dataMapToLowerCase(incomingData)
-	for _, contextProvider := range sortedContextProviders {
+	for _, contextProvider := range getSortedProviders() {
 		ctx = contextProvider.Provide(ctx, incomingData)
 	}
 	return ctx
@@ -100,30 +172,33 @@ func dataMapToLowerCase(incomingData map[string]interface{}) map[string]interfac
 }
 
 func SetContextObject(ctx context.Context, contextName string, contextObject interface{}) (context.Context, error) {
-	if contextProviders[contextName] == nil {
-		return nil, errors.New("context=" + contextName + " isn't registered")
+	provider := lookupProvider(contextName)
+	if provider == nil {
+		return nil, errContextNotRegistered(contextName)
 	}
-	return contextProviders[contextName].Set(ctx, contextObject)
+	return provider.Set(ctx, contextObject)
 }
 
 func GetContextObject(ctx context.Context, contextName string) (interface{}, error) {
-	if contextProviders[contextName] == nil {
-		return nil, errors.New("context=" + contextName + "isn't registered")
+	provider := lookupProvider(contextName)
+	if provider == nil {
+		return nil, errContextNotRegistered(contextName)
 	}
-	return contextProviders[contextName].Get(ctx), nil
+	return provider.Get(ctx), nil
 }
 
 func GetProvider(contextName string) (ContextProvider, error) {
-	if contextProviders[contextName] == nil {
-		return nil, errors.New("context=" + contextName + " isn't registered")
+	provider := lookupProvider(contextName)
+	if provider == nil {
+		return nil, errContextNotRegistered(contextName)
 	}
-	return contextProviders[contextName], nil
+	return provider, nil
 }
 
 func GetSerializableContextData(ctx context.Context) (map[string]string, error) {
 	resultMap := map[string]string{}
 	logger.Debug("get serializable contextData")
-	for _, provider := range sortedContextProviders {
+	for _, provider := range getSortedProviders() {
 		if IsContextRestricted(provider.ContextName()) {
 			logger.Debug("context=%s is restricted", provider.ContextName())
 			continue
@@ -161,7 +236,7 @@ func GetDownstreamHeaders(ctx context.Context) ([]string, error) {
 func GetResponsePropagatableContextData(ctx context.Context) (map[string]string, error) {
 	resultMap := map[string]string{}
 	logger.Debug("get response propagatable contextData")
-	for _, provider := range sortedContextProviders {
+	for _, provider := range getSortedProviders() {
 		if contextObject := provider.Get(ctx); contextObject != nil {
 			if responsePropagatable, isPropagatable := (contextObject).(ResponsePropagatableContext); isPropagatable {
 				propagatableData, err := responsePropagatable.Propagate()
@@ -183,8 +258,9 @@ func GetResponsePropagatableContextData(ctx context.Context) (map[string]string,
 func CreateContextSnapshot(ctx context.Context, contextNames []string) map[string]interface{} {
 	logger.Debug("start create context snapshot")
 	resultMap := make(map[string]interface{})
+	byName := providersByName()
 	for _, contextName := range contextNames {
-		if contextProvider := contextProviders[contextName]; contextProvider != nil {
+		if contextProvider := byName[contextName]; contextProvider != nil {
 			contextObject := contextProvider.Get(ctx)
 			if contextObject != nil {
 				resultMap[contextName] = contextObject
@@ -198,7 +274,7 @@ func CreateContextSnapshot(ctx context.Context, contextNames []string) map[strin
 func CreateFullContextSnapshot(ctx context.Context) map[string]interface{} {
 	logger.Debug("start create full context snapshot")
 	resultMap := make(map[string]interface{})
-	for _, provider := range sortedContextProviders {
+	for _, provider := range getSortedProviders() {
 		if provider != nil {
 			contextObject := provider.Get(ctx)
 			if contextObject == nil {
@@ -216,8 +292,13 @@ func ActivateContextSnapshot(contextSnapshot map[string]interface{}) (context.Co
 	logger.Debug("start activate context snapshot")
 	ctx := context.Background()
 	var err error
+	byName := providersByName()
 	for contextName, contextObject := range contextSnapshot {
-		ctx, err = contextProviders[contextName].Set(ctx, contextObject)
+		provider := byName[contextName]
+		if provider == nil {
+			return nil, errContextNotRegistered(contextName)
+		}
+		ctx, err = provider.Set(ctx, contextObject)
 		if err != nil {
 			return nil, err
 		}
@@ -227,7 +308,6 @@ func ActivateContextSnapshot(contextSnapshot map[string]interface{}) (context.Co
 }
 
 func sortByInitLevel(providers []ContextProvider) []ContextProvider {
-	logger.Debug("sort providers by initLevel")
 	sort.Slice(providers, func(i, j int) bool {
 		return providers[i].InitLevel() < providers[j].InitLevel()
 	})
