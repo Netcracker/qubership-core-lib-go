@@ -3,5 +3,8 @@
   "assignAutomerge" : true,
   "assigneesFromCodeOwners" : true,
   "reviewersFromCodeOwners" : true,
-  "extends" : [ "github>Netcracker/qubership-core-infra:renovate-core-config" ]
+  "extends" : [
+    "github>Netcracker/qubership-core-infra:renovate-common-config",
+    "github>Netcracker/qubership-core-infra:renovate-branch-mapping"
+  ]
 }
