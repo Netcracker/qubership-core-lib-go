@@ -3,5 +3,5 @@
   "assignAutomerge" : true,
   "assigneesFromCodeOwners" : true,
   "reviewersFromCodeOwners" : true,
-  "extends" : [ "github>Netcracker/qubership-core-infra:renovate-core-config" ]
+  "extends" : [ "github>Netcracker/qubership-core-infra:renovate-core-lts-config" ]
 }
