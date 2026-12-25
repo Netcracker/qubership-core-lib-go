@@ -6,7 +6,7 @@ require (
 	github.com/KimMachineGun/automemlimit v0.7.5
 	github.com/MicahParks/jwkset v0.13.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
-	github.com/failsafe-go/failsafe-go v0.9.8
+	github.com/failsafe-go/failsafe-go v0.9.9
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-pkgz/expirable-cache/v3 v3.2.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
