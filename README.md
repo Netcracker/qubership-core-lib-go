@@ -9,6 +9,9 @@
 
 **Go Core** library provides common functionality for Go based microservices
 
+`memlimit` now uses `github.com/KimMachineGun/automemlimit` v1.0.2. The module path stays
+`github.com/netcracker/qubership-core-lib-go/v3`. See [Changelog](CHANGELOG.md).
+
 ## Packages
 
 |Package|Description|Documentation|
